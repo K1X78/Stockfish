@@ -1239,6 +1239,8 @@ moves_loop:  // When in check, search starts here
 
     int moveCount = 0;
 
+    Value singularValue = VALUE_NONE, ttMoveValue = VALUE_NONE;
+
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = mp.next_move()) != Move::none())
@@ -1375,6 +1377,7 @@ moves_loop:  // When in check, search starts here
             ss->excludedMove = move;
             value = search<NonPV>(pos, ss, singularBeta - 1, singularBeta, singularDepth, cutNode);
             ss->excludedMove = Move::none();
+            singularValue    = value;
 
             if (value < singularBeta)
             {
@@ -1478,6 +1481,11 @@ moves_loop:  // When in check, search starts here
             if (!capture && alpha != -VALUE_INFINITE && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
 
+            // Increase reduction if the ttMove is far ahead of the other moves
+            if (is_valid(singularValue) && is_valid(ttMoveValue) && !is_decisive(singularValue)
+                && !is_decisive(ttMoveValue))
+                r += std::clamp(496 * (ttMoveValue - singularValue - 185) / 128, 0, 2021);
+
             // Scale up reductions for expected ALL nodes
             if (allNode)
                 r += r * 268 / (256 * depth + 286);
@@ -1554,6 +1562,9 @@ moves_loop:  // When in check, search starts here
 
         // Step 21. Undo move
         undo_move(pos, move);
+
+        if (move == ttData.move)
+            ttMoveValue = value;
 
         assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);
 
