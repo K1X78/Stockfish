@@ -23,6 +23,7 @@
 
 #include "attacks.h"
 #include "bitboard.h"
+#include "geometry.h"
 #include "position.h"
 
 #if defined(USE_AVX512ICL)
@@ -222,6 +223,55 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
     return moveList;
 }
 
+#if defined(USE_AVX512ICL)
+
+// Moves of all knights, bishops, rooks and queens if none of them is pinned. One loop does for all
+// types: it always takes the same path, so there is little to mispredict but its end. The order is
+// by type, then by square.
+Move* generate_piece_moves(const Position& pos, Move* moveList, Bitboard target, Color us) {
+    using namespace Geometry;
+
+    const Bitboard pieces = pos.pieces(us);
+
+    // List the squares of the pieces, type after type
+    u8    squares[64 + 16];
+    usize count = 0;
+    for (const Bitboard b : {pieces & pos.pieces(KNIGHT), pieces & pos.pieces(BISHOP),
+                             pieces & pos.pieces(ROOK), pieces & pos.pieces(QUEEN)})
+    {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&squares[count]),
+                         _mm512_castsi512_si128(_mm512_maskz_compress_epi8(b, AllSquares)));
+        count += popcount(b);
+    }
+
+    const __m512i occupied = _mm512_set1_epi64(pos.pieces());
+
+    for (usize i = 0; i < count; ++i)
+    {
+        const Square from = Square(squares[i]);
+
+        // See what a piece that moves in all ways reaches, then take what the real one does
+        const u64 blocked = to_rayspace(occupied, rayspace_permutation_for(from));
+        const u64 reached = ray_reach(blocked) | KnightPlaces;
+        const u64 wanted  = target & Attacks::attacks_bb(type_of(pos.piece_on(from)), from);
+
+        const __mmask64 to = _mm512_mask_bitshuffle_epi64_mask(
+          wanted, _mm512_set1_epi64(reached), _mm512_load_si512(RayIndices[from].data()));
+
+        const __m512i fromVec = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
+        const __m512i toSquares =
+          _mm512_cvtepi8_epi16(_mm512_castsi512_si256(_mm512_maskz_compress_epi8(to, AllSquares)));
+
+        _mm512_storeu_si512(
+          moveList, _mm512_or_si512(fromVec, _mm512_slli_epi16(toSquares, Move::ToSqShift)));
+        moveList += popcount(Bitboard(_cvtmask64_u64(to)));
+    }
+
+    return moveList;
+}
+
+#endif
+
 }  // namespace
 
 
@@ -251,10 +301,18 @@ Move* generate(const Position& pos, Move* moveList) {
 
         moveList = us == WHITE ? generate_pawn_moves<WHITE, Type>(pos, moveList, target)
                                : generate_pawn_moves<BLACK, Type>(pos, moveList, target);
-        moveList = generate_moves<KNIGHT>(pos, moveList, target, us);
-        moveList = generate_moves<BISHOP>(pos, moveList, target, us);
-        moveList = generate_moves<ROOK>(pos, moveList, target, us);
-        moveList = generate_moves<QUEEN>(pos, moveList, target, us);
+
+#if defined(USE_AVX512ICL)
+        if (!(pos.blockers_for_king(us) & pos.pieces(us) & ~pos.pieces(PAWN)))
+            moveList = generate_piece_moves(pos, moveList, target, us);
+        else
+#endif
+        {
+            moveList = generate_moves<KNIGHT>(pos, moveList, target, us);
+            moveList = generate_moves<BISHOP>(pos, moveList, target, us);
+            moveList = generate_moves<ROOK>(pos, moveList, target, us);
+            moveList = generate_moves<QUEEN>(pos, moveList, target, us);
+        }
     }
 
     if constexpr (Type == EVASIONS)

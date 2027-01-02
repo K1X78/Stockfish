@@ -1814,7 +1814,7 @@ bool Position::see_ge(Move m, int threshold) const {
         // Don't allow pinned pieces to attack as long as there are
         // pinners on their original square.
         if (pinners(~stm) & ~gone)
-            stmAttackers &= ~to_rayspace(squares, blockers_for_king(stm));
+            stmAttackers &= ~to_rayspace(blockers_for_king(stm), squares);
 
         // If stm has no more attackers then give up: stm loses
         if (!stmAttackers)

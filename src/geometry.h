@@ -53,13 +53,13 @@ constexpr auto Permuations = []() constexpr {
     return permutations;
 }();
 
-// Where the squares aligned with a focus square stand in ray space. All other squares share index 0,
-// the place of a knight, which is never part of a ray.
+// Where the squares around a focus square stand in ray space. Those that neither a queen nor a
+// knight could reach have index 0.
 alignas(64) constexpr auto RayIndices = []() constexpr {
     std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> indices{};
     for (int focus = 0; focus < SQUARE_NB; ++focus)
         for (int i = 0; i < SQUARE_NB; ++i)
-            if (i % 8 && Permuations[focus][i] != SQ_NONE)
+            if (Permuations[focus][i] != SQ_NONE)
                 indices[focus][Permuations[focus][i]] = u8(i);
     return indices;
 }();
@@ -271,8 +271,11 @@ inline u64 whole_rays(u64 br) {
 }
 
 // Converts a bitboard to ray space. Places that are off the board get the bit of square A1.
-inline __mmask64 to_rayspace(__m512i squares, u64 bb) {
-    return _mm512_bitshuffle_epi64_mask(_mm512_set1_epi64(bb), squares);
+inline u64 to_rayspace(__m512i bitboard, __m512i squares) {
+    return _mm512_bitshuffle_epi64_mask(bitboard, squares);
+}
+inline u64 to_rayspace(u64 bitboard, __m512i squares) {
+    return to_rayspace(_mm512_set1_epi64(bitboard), squares);
 }
 
 // Converts squares of rays back to a bitboard
