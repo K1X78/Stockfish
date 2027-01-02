@@ -297,6 +297,10 @@ inline u64 find_sliders(__m512i pbit, u64 closest) {
     return non_zero(_mm512_and_si512(pbit, _mm512_loadu_epi8(SliderMask.data()))) & closest;
 }
 
+inline u64 aligned_sliders(__m512i pbit) {
+    return non_zero(_mm512_and_si512(pbit, _mm512_loadu_epi8(SliderMask.data()))) & AllRays;
+}
+
 #endif
 
 }

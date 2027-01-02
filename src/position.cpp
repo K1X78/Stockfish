@@ -540,6 +540,47 @@ void Position::set_castling_right(Color c, Square rfrom) {
 // by ensure_check_info().
 void Position::compute_check_info() const {
 
+#if defined(USE_AVX512ICL)
+    using namespace Geometry;
+
+    const __m512i mailbox = _mm512_loadu_si512(board.data());
+
+    // One view from each king gives the blockers and pinners, and from the king of the opponent
+    // also the squares to give check from
+    const auto view_from_king = [&](Color c) {
+        const Square  ksq     = square<KING>(c);
+        const __m512i squares = rayspace_permutation_for(ksq);
+        const __m512i pcs     = permute_board(squares, mailbox);
+        const __m512i pbit    = convert_pieces_to_pbit(squares, pcs);
+        const u64     all     = non_zero(pbit) & AllRays;
+        const u64     black   = black_pieces(pcs);
+        const u64     ours    = c == WHITE ? ~black : black;
+
+        // Sliders of the opponent that would attack the king on an empty board
+        const u64 snipers = aligned_sliders(pbit) & ~ours;
+
+        // The closest of the other pieces on each ray, and the snipers that attack it from behind
+        const u64 others  = all ^ snipers;
+        const u64 reach   = ray_reach(others);
+        const u64 closest = others & reach;
+        const u64 pinning = snipers & ray_reach(others ^ closest) & ~reach;
+
+        st->blockersForKing[c] = to_bitboard(ksq, closest & whole_rays(pinning));
+        st->pinners[~c]        = to_bitboard(ksq, pinning & whole_rays(closest & ours));
+
+        return std::pair(ksq, ray_reach(all));
+    };
+
+    view_from_king(sideToMove);
+    const auto [ksq, reach] = view_from_king(~sideToMove);
+
+    st->checkSquares[PAWN]   = attacks_bb(PAWN, ksq, ~sideToMove);
+    st->checkSquares[KNIGHT] = attacks_bb(KNIGHT, ksq);
+    st->checkSquares[BISHOP] = to_bitboard(ksq, reach & DiagonalRays);
+    st->checkSquares[ROOK]   = to_bitboard(ksq, reach & OrthogonalRays);
+    st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
+    st->checkSquares[KING]   = 0;
+#else
     update_slider_blockers(WHITE);
     update_slider_blockers(BLACK);
 
@@ -552,6 +593,7 @@ void Position::compute_check_info() const {
     st->checkSquares[ROOK]   = rookAttacks;
     st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
     st->checkSquares[KING]   = 0;
+#endif
 }
 
 
