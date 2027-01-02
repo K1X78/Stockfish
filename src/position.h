@@ -199,6 +199,9 @@ class Position {
                               DirtyThreats* const dts,
                               NoRaysContaining    noRaysContaining = nullptr) const;
     void move_piece(Square from, Square to, DirtyThreats* const dts = nullptr);
+#ifdef USE_AVX512ICL
+    void capture_piece(Square from, Square to, Piece newPc, DirtyThreats* const dts);
+#endif
     template<bool Do>
     void do_castling(Color               us,
                      Square              from,
@@ -478,6 +481,37 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
     if (dts)
         update_piece_threats<true>(pc, to, dts, from);
 }
+
+#ifdef USE_AVX512ICL
+void update_piece_threats_on_capture(std::array<Piece, SQUARE_NB>& board,
+                                     Piece                         pc,
+                                     Piece                         newPc,
+                                     Square                        from,
+                                     Square                        to,
+                                     DirtyThreats* const           dts);
+
+// Removes the piece on 'to' and moves the piece on 'from' there, as newPc
+inline void Position::capture_piece(Square from, Square to, Piece newPc, DirtyThreats* const dts) {
+    const Piece    pc       = board[from];
+    const Piece    captured = board[to];
+    const Bitboard fromBB   = square_bb(from);
+    const Bitboard toBB     = square_bb(to);
+
+    byTypeBB[ALL_PIECES] ^= fromBB;
+    byTypeBB[type_of(captured)] ^= toBB;
+    byTypeBB[type_of(pc)] ^= fromBB;
+    byTypeBB[type_of(newPc)] ^= toBB;
+    byColorBB[color_of(captured)] ^= toBB;
+    byColorBB[color_of(pc)] ^= fromBB | toBB;
+
+    pieceCount[captured]--;
+    pieceCount[make_piece(color_of(captured), ALL_PIECES)]--;
+    pieceCount[pc]--;
+    pieceCount[newPc]++;
+
+    update_piece_threats_on_capture(board, pc, newPc, from, to, dts);
+}
+#endif
 
 #ifdef USE_AVX512ICL
 void update_piece_threats_on_mutate(

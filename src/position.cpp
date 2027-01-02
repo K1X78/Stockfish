@@ -1077,8 +1077,12 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
         if (captured && m.type_of() != EN_PASSANT)
         {
+#ifdef USE_AVX512ICL
+            capture_piece(from, to, toPc, &dts);
+#else
             remove_piece(from, &dts);
             swap_piece(to, toPc, &dts);
+#endif
         }
         else if (pc == toPc)
             move_piece(from, to, &dts);
@@ -1339,6 +1343,60 @@ void update_piece_threats_on_move(
                                 src_victims & src_discoveries, dts);
     write_slider_dirties<true>(dst_squares, dst_pieces, dst_sliders & dst_discoveries,
                                dst_victims & dst_discoveries, dts);
+}
+
+// A capture by the piece pc, which becomes newPc if it is a promotion. Both squares are viewed from
+// one load of the board: a load after a store of one square would have to wait for that store.
+void update_piece_threats_on_capture(std::array<Piece, SQUARE_NB>& board,
+                                     Piece                         pc,
+                                     Piece                         newPc,
+                                     Square                        from,
+                                     Square                        to,
+                                     DirtyThreats* const           dts) {
+    using namespace Geometry;
+
+    const Piece   captured = board[to];
+    const __m512i before   = _mm512_loadu_si512(board.data());
+    const __m512i between  = _mm512_maskz_mov_epi8(~square_bb(from), before);
+    _mm512_storeu_si512(board.data(),
+                        _mm512_mask_blend_epi8(square_bb(to), between, _mm512_set1_epi8(newPc)));
+
+    const auto src_squares = rayspace_permutation_for(from);
+    const auto dst_squares = rayspace_permutation_for(to);
+    const auto src_pieces  = permute_board(src_squares, before);
+    const auto dst_pieces  = permute_board(dst_squares, between);
+    const auto src_pbit    = convert_pieces_to_pbit(src_squares, src_pieces);
+    const auto dst_pbit    = convert_pieces_to_pbit(dst_squares, dst_pieces);
+    const u64  src_closest = find_closest(src_pbit);
+    const u64  dst_closest = find_closest(dst_pbit);
+
+    // The square that is left
+    if (type_of(pc) != KING)
+    {
+        const u64 outgoing = outgoing_threats(pc, src_pbit, src_closest);
+        const u64 incoming = incoming_threats(pc, src_pbit, src_closest);
+
+        write_multiple_dirties<false, false>(src_squares, src_pieces, outgoing, pc, from, dts);
+        write_multiple_dirties<false, true>(src_squares, src_pieces, incoming, pc, from, dts);
+    }
+
+    const u64 victims     = ray_flip(src_closest & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
+    const u64 sliders     = find_sliders(src_pbit, src_closest);
+    const u64 discoveries = ray_fill(victims) & ray_fill(sliders);
+
+    write_slider_dirties<false>(src_squares, src_pieces, sliders & discoveries,
+                                victims & discoveries, dts);
+
+    // The square of the captured piece. A king neither gives nor receives threats.
+    const u64 old_outgoing = outgoing_threats(captured, dst_pbit, dst_closest);
+    const u64 old_incoming = incoming_threats(captured, dst_pbit, dst_closest);
+    const u64 new_outgoing = outgoing_threats(newPc, dst_pbit, dst_closest);
+    const u64 new_incoming = incoming_threats(newPc, dst_pbit, dst_closest);
+
+    write_multiple_dirties<false, false>(dst_squares, dst_pieces, old_outgoing, captured, to, dts);
+    write_multiple_dirties<false, true>(dst_squares, dst_pieces, old_incoming, captured, to, dts);
+    write_multiple_dirties<true, false>(dst_squares, dst_pieces, new_outgoing, newPc, to, dts);
+    write_multiple_dirties<true, true>(dst_squares, dst_pieces, new_incoming, newPc, to, dts);
 }
 
 void update_piece_threats_on_mutate(
