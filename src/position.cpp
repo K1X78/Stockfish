@@ -561,6 +561,68 @@ void Position::compute_threats() const {
     const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
     const Color    them = ~sideToMove;
 
+#if defined(USE_AVX512ICL)
+    const Bitboard pawns = xattacks_by(PAWN, them, occ);
+    const Bitboard king  = attacks_bb(KING, square<KING>(them));
+
+    // Every lane is one direction: first the four of a rook, then the four of a bishop. All the
+    // pieces of a type move along their rays together, so there is no loop over the pieces.
+    const __m512i  steps = _mm512_setr_epi64(8, 1, 56, 63, 9, 57, 55, 7);
+    const Bitboard notA = ~FileABB, notH = ~FileHBB;
+    const __m512i  inside = _mm512_setr_epi64(~Rank1BB, notA, ~Rank8BB, notH, notA & ~Rank1BB,
+                                              notA & ~Rank8BB, notH & ~Rank8BB, notH & ~Rank1BB);
+    const __m512i  steps2 = _mm512_slli_epi64(steps, 1);
+    const __m512i  steps4 = _mm512_slli_epi64(steps, 2);
+
+    const auto slide = [](__m512i on, __m512i through, __m512i by) {
+        return _mm512_ternarylogic_epi64(on, through, _mm512_rolv_epi64(on, by),
+                                         0xF8 /* A | (B & C) */);
+    };
+
+    const __m512i free1 = _mm512_and_si512(_mm512_set1_epi64(~occ), inside);
+    const __m512i free2 = _mm512_and_si512(free1, _mm512_rolv_epi64(free1, steps));
+    const __m512i free4 = _mm512_and_si512(free2, _mm512_rolv_epi64(free2, steps2));
+
+    const auto fill = [&](__m512i from) {
+        const __m512i reached =
+          slide(slide(slide(from, free1, steps), free2, steps2), free4, steps4);
+        return _mm512_and_si512(_mm512_rolv_epi64(reached, steps), inside);
+    };
+
+    const __m512i rooksBishops = fill(
+      _mm512_mask_set1_epi64(_mm512_set1_epi64(pieces(them, ROOK)), 0xF0, pieces(them, BISHOP)));
+    const __m512i queens = fill(_mm512_set1_epi64(pieces(them, QUEEN)));
+
+    const Bitboard notAB = notA & ~FileBBB, notGH = notH & ~FileGBB;
+    const Bitboard low1 = ~Rank1BB, low2 = low1 & ~Rank2BB, high1 = ~Rank8BB,
+                   high2 = high1 & ~Rank7BB;
+    const __m512i knights =
+      _mm512_and_si512(_mm512_rolv_epi64(_mm512_set1_epi64(pieces(them, KNIGHT)),
+                                         _mm512_setr_epi64(17, 10, 58, 49, 47, 54, 6, 15)),
+                       _mm512_setr_epi64(notA & low2, notAB & low1, notAB & high1, notA & high2,
+                                         notH & high2, notGH & high1, notGH & low1, notH & low2));
+
+    // Join the lanes: in the end there is one for each type
+    const auto halves = [](__m512i v) {
+        return _mm256_or_si256(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+    };
+    const auto pairs = [](__m256i a, __m256i b) {
+        return _mm256_or_si256(_mm256_unpacklo_epi64(a, b), _mm256_unpackhi_epi64(a, b));
+    };
+    const __m256i nb   = pairs(halves(knights), _mm512_extracti64x4_epi64(rooksBishops, 1));
+    const __m256i rq   = pairs(_mm512_castsi512_si256(rooksBishops), halves(queens));
+    const __m256i nbrq = _mm256_or_si256(_mm256_permute2x128_si256(nb, rq, 0x20),
+                                         _mm256_permute2x128_si256(nb, rq, 0x31));
+    const __m128i both =
+      _mm_or_si128(_mm256_castsi256_si128(nbrq), _mm256_extracti128_si256(nbrq, 1));
+
+    static_assert(BISHOP == KNIGHT + 1 && ROOK == KNIGHT + 2 && QUEEN == KNIGHT + 3);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(&st->threats[KNIGHT]), nbrq);
+    st->threats[PAWN] = pawns;
+    st->threats[KING] = king;
+    st->threats[ALL_PIECES] =
+      pawns | king | Bitboard(_mm_cvtsi128_si64(both)) | Bitboard(_mm_extract_epi64(both, 1));
+#else
     const Bitboard pawns   = xattacks_by(PAWN, them, occ);
     const Bitboard knights = xattacks_by(KNIGHT, them, occ);
     const Bitboard bishops = xattacks_by(BISHOP, them, occ);
@@ -575,6 +637,7 @@ void Position::compute_threats() const {
     st->threats[QUEEN]      = queens;
     st->threats[KING]       = king;
     st->threats[ALL_PIECES] = pawns | knights | bishops | rooks | queens | king;
+#endif
 }
 
 
