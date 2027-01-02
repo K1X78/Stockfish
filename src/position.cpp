@@ -1744,103 +1744,12 @@ bool Position::see_ge(Move m, int threshold) const {
         return true;
 
     assert(color_of(piece_on(from)) == sideToMove);
-#ifdef USE_AVX512ICL
-    using namespace Geometry;
 
-    // View the board from the target square. In ray space the pieces that attack it are the closest
-    // ones, so the X-ray attackers come into view as soon as a piece is taken out of 'occupied'.
-    const __m512i squares = rayspace_permutation_for(to);
-    const __m512i pcs     = permute_board(squares, board);
-    const __m512i pbit    = convert_pieces_to_pbit(squares, pcs);
-
-    const u64 candidates = attackers(pbit);
-    const u64 black      = black_pieces(pcs);
-    u64       occupied   = non_zero(pbit) & exclusion_mask(squares, from);
-    Color     stm        = ~sideToMove;
-    u64       ofStm      = stm == WHITE ? ~black : black;
-    u64       closest    = candidates & find_closest(occupied);
-
-    // Most exchanges end here: nobody can take back
-    if (!(closest & ofStm))
+    // If it is known that the opponent attacks neither square, then nobody can take back. The square
+    // that is left counts too, as another piece may look through it.
+    if (const Bitboard threats = st->threats[ALL_PIECES]; threats && !(threats & (from | to)))
         return true;
 
-    const u64 pawns   = pieces_in(pbit, PBIT_PAWN);
-    const u64 bishops = pieces_in(pbit, PBIT_BISHOP);
-    const u64 rooks   = pieces_in(pbit, PBIT_ROOK);
-    const u64 queens  = pieces_in(pbit, PBIT_QUEEN);
-
-    Bitboard gone = square_bb(from) | to;  // including 'to' is important for pinned piece logic
-    int      res  = 1;
-
-    while (true)
-    {
-        u64 stmAttackers = closest & ofStm;
-
-        // Don't allow pinned pieces to attack as long as there are
-        // pinners on their original square.
-        if (pinners(~stm) & ~gone)
-            stmAttackers &= ~to_rayspace(squares, blockers_for_king(stm));
-
-        // If stm has no more attackers then give up: stm loses
-        if (!stmAttackers)
-            return res;
-
-        res ^= 1;
-
-        // Locate the next least valuable attacker
-        u64 bb;
-        if ((bb = stmAttackers & pawns))
-        {
-            if ((swap = PawnValue - swap) < res)
-                return res;
-        }
-        else if ((bb = stmAttackers & KnightPlaces))
-        {
-            if ((swap = KnightValue - swap) < res)
-                return res;
-        }
-        else if ((bb = stmAttackers & bishops))
-        {
-            if ((swap = BishopValue - swap) < res)
-                return res;
-        }
-        else if ((bb = stmAttackers & rooks))
-        {
-            if ((swap = RookValue - swap) < res)
-                return res;
-        }
-        else if ((bb = stmAttackers & queens))
-        {
-            swap = QueenValue - swap;
-            //  implies that the previous recapture was done by a higher rated piece than a Queen (King is excluded)
-            assert(swap >= res);
-        }
-        else  // KING
-              // If we "capture" with the king but the opponent still has attackers,
-              // reverse the result.
-            return (closest & ~ofStm) ? res ^ 1 : res;
-
-        // Of several equal attackers, take the one on the lowest square
-        Square sq   = Permuations[to][lsb(Bitboard(bb))];
-        u64    pick = bb & -bb;
-        while (bb &= bb - 1)
-        {
-            const Square sq2 = Permuations[to][lsb(Bitboard(bb))];
-            if (sq2 < sq)
-            {
-                sq   = sq2;
-                pick = bb & -bb;
-            }
-        }
-
-        // Remove it, and look again
-        occupied ^= pick;
-        gone |= sq;
-        closest = candidates & find_closest(occupied);
-        stm     = ~stm;
-        ofStm   = ~ofStm;
-    }
-#else
     Bitboard occupied  = pieces() ^ from ^ to;  // xoring to is important for pinned piece logic
     Color    stm       = sideToMove;
     Bitboard attackers = attackers_to(to, occupied);
@@ -1923,7 +1832,6 @@ bool Position::see_ge(Move m, int threshold) const {
     }
 
     return bool(res);
-#endif
 }
 
 // Tests whether the position is drawn by 50-move rule

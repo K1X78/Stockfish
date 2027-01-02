@@ -53,17 +53,6 @@ constexpr auto Permuations = []() constexpr {
     return permutations;
 }();
 
-// Where the squares aligned with a focus square stand in ray space. All other squares share index 0,
-// the place of a knight, which is never part of a ray.
-alignas(64) constexpr auto RayIndices = []() constexpr {
-    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> indices{};
-    for (int focus = 0; focus < SQUARE_NB; ++focus)
-        for (int i = 0; i < SQUARE_NB; ++i)
-            if (i % 8 && Permuations[focus][i] != SQ_NONE)
-                indices[focus][Permuations[focus][i]] = u8(i);
-    return indices;
-}();
-
 enum PieceBit : u8 {
     PBIT_WHITE_PAWN = 0b00000001,
     PBIT_BLACK_PAWN = 0b00000010,
@@ -116,16 +105,6 @@ constexpr auto IncomingThreatsMask = [] {
       PBIT_KNIGHT, BLCK_PAWN, DIAG, DIAG, DIAG, DIAG, DIAG, DIAG,  // NW
     };
 }();
-
-// The same with the kings
-alignas(64) constexpr auto AttackersMask = [] {
-    auto mask = IncomingThreatsMask;
-    for (int i = 1; i < SQUARE_NB; i += 8)
-        mask[i] = mask[i] | PBIT_KING;
-    return mask;
-}();
-
-constexpr u64 KnightPlaces = 0x0101010101010101ULL;
 
 constexpr auto OutgoingThreatsMask = [] {
     std::array<u64, 16> mask{};
@@ -232,37 +211,15 @@ inline __m512i convert_pieces_to_pbit(__m512i squares, __m512i pieces) {
       valid, _mm512_broadcast_i32x4(_mm_loadu_epi8(PieceToPieceBit.data())), pieces);
 }
 
-inline u64 find_closest(u64 occupied) {
-    const u64 o = occupied | 0x8181818181818181ULL;
+inline u64 find_closest(__m512i pbit) {
+    const u64 occupied = non_zero(pbit);
+    const u64 o        = occupied | 0x8181818181818181ULL;
     // Every occupied bit is set in o, so only bits cleared by the
     // subtraction can survive. This lets the mask use AND-NOT directly.
     return occupied & ~(o - 0x0303030303030303ULL);
 }
 
-inline u64 find_closest(__m512i pbit) { return find_closest(non_zero(pbit)); }
-
-inline u64 pieces_in(__m512i pbit, PieceBit types) {
-    return _mm512_test_epi8_mask(pbit, _mm512_set1_epi8(types));
-}
-
-inline u64 black_pieces(__m512i pieces) {
-    return _mm512_test_epi8_mask(pieces, _mm512_set1_epi8(8));
-}
-
-// All pieces, kings included, that attack the focus square if nothing stands in between
-inline u64 attackers(__m512i pbit) {
-    return _mm512_test_epi8_mask(pbit, _mm512_load_si512(AttackersMask.data()));
-}
-
-constexpr u64 AllRays        = 0xFEFEFEFEFEFEFEFEULL;
-constexpr u64 OrthogonalRays = 0x00FE00FE00FE00FEULL;
-constexpr u64 DiagonalRays   = 0xFE00FE00FE00FE00ULL;
-
-// The squares of every ray up to the first occupied one, which is included
-inline u64 ray_reach(u64 occupied) {
-    const u64 o = occupied | 0x8181818181818181ULL;
-    return o ^ (o - 0x0202020202020202ULL);
-}
+constexpr u64 AllRays = 0xFEFEFEFEFEFEFEFEULL;
 
 // All squares of those rays that have any of their squares in br
 inline u64 whole_rays(u64 br) {
@@ -273,17 +230,6 @@ inline u64 whole_rays(u64 br) {
 // The ray on which the square s lies, if any
 inline u64 ray_through(__m512i squares, Square s) {
     return whole_rays(_mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(s)) & AllRays) & AllRays;
-}
-
-// Converts a bitboard to ray space. Places that are off the board get the bit of square A1.
-inline __mmask64 to_rayspace(__m512i squares, u64 bb) {
-    return _mm512_bitshuffle_epi64_mask(_mm512_set1_epi64(bb), squares);
-}
-
-// Converts squares of rays back to a bitboard
-inline u64 to_bitboard(Square focus, u64 br) {
-    return _mm512_bitshuffle_epi64_mask(_mm512_set1_epi64(br),
-                                        _mm512_load_si512(RayIndices[focus].data()));
 }
 
 inline u64 outgoing_threats(Piece pc, __m512i pbit, u64 closest) {
