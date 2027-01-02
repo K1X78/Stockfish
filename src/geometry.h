@@ -270,6 +270,11 @@ inline u64 whole_rays(u64 br) {
     return (br << 1) - (br >> 7);
 }
 
+// The ray on which the square s lies, if any
+inline u64 ray_through(__m512i squares, Square s) {
+    return whole_rays(_mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(s)) & AllRays) & AllRays;
+}
+
 // Converts a bitboard to ray space. Places that are off the board get the bit of square A1.
 inline __mmask64 to_rayspace(__m512i squares, u64 bb) {
     return _mm512_bitshuffle_epi64_mask(_mm512_set1_epi64(bb), squares);

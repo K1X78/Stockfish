@@ -1372,22 +1372,24 @@ void update_piece_threats_on_move(
     _mm512_storeu_si512(board.data(), mb);
     const auto dst_board = mb;
 
-    const auto src_squares     = rayspace_permutation_for(from);
-    const auto dst_squares     = rayspace_permutation_for(to);
-    const auto src_pieces      = permute_board(src_squares, src_board);
-    const auto dst_pieces      = permute_board(dst_squares, dst_board);
-    const auto src_pbit        = convert_pieces_to_pbit(src_squares, src_pieces);
-    const auto dst_pbit        = convert_pieces_to_pbit(dst_squares, dst_pieces);
-    const u64  src_closest     = find_closest(src_pbit);
-    const u64  dst_closest     = find_closest(dst_pbit);
-    const u64  src_closest2    = src_closest & exclusion_mask(src_squares, to);
-    const u64  dst_closest2    = dst_closest & exclusion_mask(dst_squares, from);
-    const u64  src_victims     = ray_flip(src_closest2 & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  dst_victims     = ray_flip(dst_closest2 & non_king(dst_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  src_sliders     = find_sliders(src_pbit, src_closest2);
-    const u64  dst_sliders     = find_sliders(dst_pbit, dst_closest2);
-    const u64  src_discoveries = ray_fill(src_victims) & ray_fill(src_sliders);
-    const u64  dst_discoveries = ray_fill(dst_victims) & ray_fill(dst_sliders);
+    const auto src_squares = rayspace_permutation_for(from);
+    const auto dst_squares = rayspace_permutation_for(to);
+    const auto src_pieces  = permute_board(src_squares, src_board);
+    const auto dst_pieces  = permute_board(dst_squares, dst_board);
+    const auto src_pbit    = convert_pieces_to_pbit(src_squares, src_pieces);
+    const auto dst_pbit    = convert_pieces_to_pbit(dst_squares, dst_pieces);
+    const u64  src_closest = find_closest(src_pbit);
+    const u64  dst_closest = find_closest(dst_pbit);
+    const u64  src_victims = ray_flip(src_closest & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
+    const u64  dst_victims = ray_flip(dst_closest & non_king(dst_pbit) & 0xFEFEFEFEFEFEFEFE);
+    const u64  src_sliders = find_sliders(src_pbit, src_closest);
+    const u64  dst_sliders = find_sliders(dst_pbit, dst_closest);
+
+    // What is discovered on the line of the move itself is hidden again at once
+    const u64 forward         = ray_through(src_squares, to);
+    const u64 otherLines      = ~(forward | ray_flip(forward));
+    const u64 src_discoveries = ray_fill(src_victims) & ray_fill(src_sliders) & otherLines;
+    const u64 dst_discoveries = ray_fill(dst_victims) & ray_fill(dst_sliders) & otherLines;
 
     if (type_of(pc) != KING)
     {
@@ -1443,16 +1445,21 @@ void update_piece_threats_on_capture(std::array<Piece, SQUARE_NB>& board,
         write_multiple_dirties<false, true>(src_squares, src_pieces, incoming, pc, from, dts);
     }
 
-    const u64 victims     = ray_flip(src_closest & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64 sliders     = find_sliders(src_pbit, src_closest);
-    const u64 discoveries = ray_fill(victims) & ray_fill(sliders);
+    const u64 victims = ray_flip(src_closest & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
+    const u64 sliders = find_sliders(src_pbit, src_closest);
+
+    // What is discovered on the line of the move concerns the captured piece, which goes at once:
+    // leave these threats out here, and again below when they go
+    const u64 forward     = ray_through(src_squares, to);
+    const u64 backward    = ray_flip(forward);
+    const u64 discoveries = ray_fill(victims) & ray_fill(sliders) & ~(forward | backward);
 
     write_slider_dirties<false>(src_squares, src_pieces, sliders & discoveries,
                                 victims & discoveries, dts);
 
     // The square of the captured piece. A king neither gives nor receives threats.
-    const u64 old_outgoing = outgoing_threats(captured, dst_pbit, dst_closest);
-    const u64 old_incoming = incoming_threats(captured, dst_pbit, dst_closest);
+    const u64 old_outgoing = outgoing_threats(captured, dst_pbit, dst_closest & ~backward);
+    const u64 old_incoming = incoming_threats(captured, dst_pbit, dst_closest & ~backward);
     const u64 new_outgoing = outgoing_threats(newPc, dst_pbit, dst_closest);
     const u64 new_incoming = incoming_threats(newPc, dst_pbit, dst_closest);
 
